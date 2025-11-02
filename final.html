@@ -1,0 +1,1222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Foxy AI Assistant</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style id="custom-styles">
+        /* Reworked base animations and glass panel styling for smoother, snappier UI */
+        :root {
+            --glass-bg: rgba(17,24,39,0.55);
+            --glass-border: rgba(12, 74, 110, 0.18);
+            --glass-accent: rgba(6,182,212,0.08);
+            --ease-snappy: cubic-bezier(.2,.9,.3,1);
+        }
+
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes fadeAndScale { 
+            0% { opacity: 0; transform: scale(0.98); } 
+            60% { transform: scale(1.01); } 
+            100% { opacity: 1; transform: scale(1); } 
+        }
+        @keyframes slideInRight { 
+            0% { opacity: 0; transform: translateX(12px); } 
+            100% { opacity: 1; transform: translateX(0); } 
+        }
+        @keyframes orbPulse { 
+            0% { transform: scale(1); box-shadow: 0 0 10px rgba(255, 0, 0, 0.35); } 
+            50% { transform: scale(1.03); box-shadow: 0 0 22px rgba(255, 0, 0, 0.55); } 
+            100% { transform: scale(1); box-shadow: 0 0 10px rgba(255, 0, 0, 0.35); } 
+        }
+        @keyframes listeningPulse {
+            /* Now green for listening (STT) */
+            0% { transform: scale(1.02); box-shadow: 0 0 10px #4ade80, 0 0 20px #4ade80; }
+            50% { transform: scale(1.06); box-shadow: 0 0 20px #4ade80, 0 0 36px #4ade80; }
+            100% { transform: scale(1.02); box-shadow: 0 0 10px #4ade80, 0 0 20px #4ade80; }
+        }
+        @keyframes typingPulse { 
+            0%, 80%, 100% { opacity: 0.5; } 
+            40% { opacity: 1; } 
+        }
+        @keyframes subtitleEffect {
+            0% { opacity: 0; transform: translateY(8px) scale(.98); }
+            100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        /* Utility classes */
+        .animate-fadeIn { animation: fadeIn 450ms var(--ease-snappy) forwards; }
+        .animate-fadeAndScale { animation: fadeAndScale 360ms var(--ease-snappy) forwards; }
+        .animate-slideInRight { animation: slideInRight 300ms var(--ease-snappy) forwards; }
+        .animate-orbPulse { animation: orbPulse 3s infinite ease-in-out; }
+        .animate-listeningPulse { animation: listeningPulse 0.9s infinite alternate ease-in-out; }
+        .animate-typingPulse-1 { animation: typingPulse 1.3s infinite ease-in-out 0s; }
+        .animate-typingPulse-2 { animation: typingPulse 1.3s infinite ease-in-out 0.18s; }
+        .animate-typingPulse-3 { animation: typingPulse 1.3s infinite ease-in-out 0.36s; }
+        .animate-subtitle { animation: subtitleEffect 420ms var(--ease-snappy) forwards; }
+
+        /* Glass panel helpers */
+        .glass-panel {
+            background: linear-gradient(135deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
+            background-color: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            box-shadow: 0 8px 30px rgba(2,6,23,0.6);
+            backdrop-filter: blur(10px) saturate(120%);
+            -webkit-backdrop-filter: blur(10px) saturate(120%);
+            border-radius: 16px;
+            transition: transform 220ms var(--ease-snappy), box-shadow 220ms var(--ease-snappy), background-color 220ms var(--ease-snappy);
+        }
+        .glass-panel:hover { transform: translateY(-6px); box-shadow: 0 18px 50px rgba(2,6,23,0.75); }
+
+        /* Subtle focus ring for interactive glass elements */
+        .glass-focus:focus { outline: none; box-shadow: 0 0 0 4px rgba(6,182,212,0.06), 0 10px 30px rgba(2,6,23,0.6); border-color: rgba(6,182,212,0.18); }
+
+        /* Custom scrollbar style for chat area */
+        #chat-messages-area::-webkit-scrollbar { width: 8px; }
+        #chat-messages-area::-webkit-scrollbar-track { background: #0f1724; }
+        #chat-messages-area::-webkit-scrollbar-thumb { background: #06b6d4; border-radius: 6px; }
+
+        .truncate-1 {
+            display: block;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+    </style>
+    <link rel="icon" href='data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="%2306b6d4"/></svg>'>
+</head>
+<body class="bg-black text-white font-sans">
+    
+    <div id="app-root" class="h-screen w-full bg-black"> 
+        <div class="flex items-center justify-center h-full">
+            <div class="text-2xl text-cyan-500">Initializing Foxy...</div>
+        </div>
+    </div>
+
+    <script>
+        if (typeof crypto === 'undefined') {
+            crypto = { randomUUID: () => Math.random().toString(36).substring(2, 9) };
+        }
+        
+        // --- SPEECH API IMPLEMENTATION (TTS & STT) ---
+        // Sets the speech rate for "more speed" as requested
+        const SPEECH_RATE_SPEED = 1.8; 
+        let recognition = null;
+        let synthesis = window.speechSynthesis;
+        let isSpeaking = false;
+        let recognitionActive = false;
+
+        // Check for Web Speech API support
+        if (window.webkitSpeechRecognition || window.SpeechRecognition) {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognition();
+            recognition.continuous = false; // Single utterance
+            recognition.lang = 'en-US';
+            recognition.interimResults = false;
+            recognition.maxAlternatives = 1;
+        }
+
+        const stopSpeech = () => {
+            if (synthesis.speaking) {
+                synthesis.cancel();
+            }
+            isSpeaking = false;
+        };
+
+        const speak = (text) => {
+            stopSpeech(); // Stop previous speech
+            if (!synthesis) return;
+            
+            // Replace placeholder in welcome message if necessary
+            const speechText = text.replace('[userName]', userName || 'Guest');
+            
+            const speechUtterance = new SpeechSynthesisUtterance(speechText);
+            speechUtterance.rate = SPEECH_RATE_SPEED; // Apply faster rate
+            speechUtterance.pitch = 1.0;
+            speechUtterance.volume = 1.0;
+            
+            speechUtterance.onstart = () => { 
+                isSpeaking = true; 
+                // Force UI update to show speaking state in Jarvis Orb
+                if (currentScreen === SCREENS.JARVIS_MODE) updateScreen(); 
+            };
+            
+            speechUtterance.onend = () => { 
+                isSpeaking = false; 
+                if (currentScreen === SCREENS.JARVIS_MODE) {
+                    // Start listening for the next command after the reply
+                    toggleJarvisListening(true); 
+                }
+                if (currentScreen === SCREENS.WELCOME) {
+                    // Automatically transition after welcome speech
+                    setScreen(SCREENS.MODE_SELECTION);
+                }
+            };
+            
+            speechUtterance.onerror = (e) => { 
+                isSpeaking = false; 
+                console.error('Speech synthesis error:', e); 
+                if (currentScreen === SCREENS.JARVIS_MODE) {
+                    // Fallback to listening if speech fails after a reply
+                    toggleJarvisListening(true);
+                }
+            };
+            
+            synthesis.speak(speechUtterance);
+        };
+        // --- End of Speech API Implementation ---
+
+
+        // --- Local Storage Keys ---
+        const STORAGE_KEY_USERNAME = 'foxy_user_name';
+        const STORAGE_KEY_CHATHISTORY = 'foxy_chat_sessions';
+
+        // --- Core Application State and Router ---
+        
+        const SCREENS = {
+          LOADING: 'loading',
+          SIGN_IN: 'sign_in',
+          ONBOARDING_NAME: 'onboarding_name',
+          WELCOME: 'welcome', 
+          MODE_SELECTION: 'mode_selection',
+          JARVIS_MODE: 'jarvis_mode',
+          CHAT_MODE: 'chat_mode',
+        };
+        
+        const animationStates = {
+            welcomeAnimating: false,
+            greetingAnimating: false
+        };
+        
+        let currentScreen = SCREENS.LOADING;
+        let userId = 'local-storage-user'; 
+        let userName = localStorage.getItem(STORAGE_KEY_USERNAME) || null; 
+        let isSidebarOpen = false;
+        // isJarvisListening now tracks STT state
+        let isJarvisListening = false;
+        // jarvisSubtitle tracks current prompt/message state
+        let jarvisSubtitle = ""; 
+        let isHistoryOpen = true; 
+        let currentGreeting = "Foxy is ready."; 
+
+        // Load all chat sessions
+        let allSessions = loadAllSessions();
+        let currentSessionId = allSessions.length > 0 ? allSessions[0].id : null;
+        
+        /** Sets the current screen and manages transitions */
+        const setScreen = (newScreen) => {
+            if (currentScreen === newScreen) return;
+
+            const previousScreen = currentScreen;
+            currentScreen = newScreen;
+
+            // cleanup when leaving speech-active screens
+            if (previousScreen === SCREENS.WELCOME || previousScreen === SCREENS.JARVIS_MODE) {
+                stopSpeech();
+                // Ensure recognition is stopped when leaving Jarvis mode
+                if (recognitionActive) {
+                    recognition.stop();
+                    recognitionActive = false;
+                }
+                isJarvisListening = false;
+            }
+
+            animationStates.welcomeAnimating = false;
+            animationStates.greetingAnimating = false;
+
+            // Use the centralized renderer
+            updateScreen();
+        }; 
+
+        // --- MOCK AI AND API FUNCTIONS REPLACED WITH BACKEND CALLS ---
+
+        /** Fetches a dynamic greeting or a standard AI response from the Python backend. */
+        const fetchAIResponse = async (sessionId, userMessage, mode = 'chat', maxRetries = 3) => {
+            // FIX: Use the correct backend route defined in app.py
+            const endpoint = '/chat';
+            
+            // FIX: Use the correct payload structure expected by app.py
+            const payload = {
+                session_id: sessionId,
+                message: userMessage,
+                mode: mode // This key is sent but currently unused by the app.py logic
+            };
+
+            const baseDelay = 700; // ms
+            for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                try {
+                    if (attempt > 0) {
+                        console.warn(`Retrying API call (attempt ${attempt} of ${maxRetries})...`);
+                    }
+
+                    const resp = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    // Retry on 429 (rate limit) or 5xx server errors
+                    if (resp.status === 429 || (resp.status >= 500 && resp.status < 600)) {
+                        const retryAfter = resp.headers.get('Retry-After');
+                        const wait = retryAfter ? parseFloat(retryAfter) * 1000 : baseDelay * Math.pow(2, attempt);
+                        if (attempt < maxRetries) {
+                            await new Promise(r => setTimeout(r, wait + Math.random() * 300));
+                            continue;
+                        } else {
+                            return {
+                                text: `Foxy is busy (server returned ${resp.status}). Please wait a moment and try again.`,
+                                isCommand: false
+                            };
+                        }
+                    }
+
+                    if (!resp.ok) {
+                        const text = await resp.text().catch(() => `HTTP error ${resp.status}`);
+                        return { text: `Server error: ${text}`, isCommand: false };
+                    }
+
+                    const data = await resp.json();
+                    return {
+                        text: data.text,
+                        isCommand: data.is_command, // app.py returns is_command
+                        command: data.command || null, // app.py returns command
+                        app_name: data.app_name || null, // app.py returns app_name
+                        greeting: data.greeting || null // app.py does not return this
+                    };
+
+                } catch (err) {
+                    console.error('API call failed:', err);
+                    if (attempt < maxRetries) {
+                        const wait = baseDelay * Math.pow(2, attempt);
+                        await new Promise(r => setTimeout(r, wait + Math.random() * 200));
+                        continue;
+                    }
+                    return {
+                        text: `Foxy is currently unable to reach the Python backend API. Error: ${err.message || err}. Please check the server.`,
+                        isCommand: false
+                    };
+                }
+            }
+
+            return { text: 'Unexpected error calling backend.', isCommand: false };
+        };
+
+        /** Generates a local greeting as the backend does not provide a dedicated greeting API. */
+        const fetchMistralGreeting = async () => {
+             // The backend's /chat route is designed for conversation/commands, not simple greetings.
+             // We will generate the greeting locally for a seamless welcome flow.
+             await new Promise(resolve => setTimeout(resolve, 100)); // Small delay for effect
+             currentGreeting = `System Operational. Welcome back, ${userName || 'Guest'}.`;
+        }
+        
+        /** Simulates generating a session title using the AI. */
+        const generateSessionTitle = async (firstMessageText) => {
+             // In a real app, this would be another API call. For now, use a safe placeholder.
+             await new Promise(resolve => setTimeout(resolve, 500)); 
+             return "New Conversation";
+        };
+
+        // --- Session Management & Persistence (Local Storage) Functions ---
+
+        /** Loads all chat sessions from local storage. */
+        function loadAllSessions() {
+            try {
+                const sessionsJson = localStorage.getItem(STORAGE_KEY_CHATHISTORY);
+                if (sessionsJson) {
+                    const loadedSessions = JSON.parse(sessionsJson);
+                    if (loadedSessions.length > 0) return loadedSessions;
+                }
+            } catch (error) {
+                console.error("Error loading all sessions from local storage:", error);
+            }
+            
+            // Default initial session
+            const defaultId = crypto.randomUUID();
+            return [{ 
+                id: defaultId, 
+                title: "Initial Setup", 
+                messages: [{ 
+                    sender: 'foxy', 
+                    text: `Hello, [userName]! I'm Foxy, your AI assistant created by Nomix. This UI is now connected to a Python backend, enforcing the new robust persona and conciseness rules. ✅`
+                }]
+            }];
+        }
+
+        /** Saves the current array of sessions to local storage. */
+        function saveAllSessions() {
+            try {
+                localStorage.setItem(STORAGE_KEY_CHATHISTORY, JSON.stringify(allSessions));
+            } catch (error) {
+                console.error("Error saving all sessions to local storage:", error);
+            }
+        }
+        
+        /** Helper to get current session object. */
+        const getCurrentSession = () => allSessions.find(s => s.id === currentSessionId);
+        
+        /** Helper to get current session messages. */
+        const getCurrentMessages = () => {
+            const session = getCurrentSession();
+            return session ? session.messages : [];
+        };
+
+        /** Starts a new chat session. */
+        const startNewSession = () => {
+            if (window.newSessionTimeout) {
+                clearTimeout(window.newSessionTimeout);
+            }
+            
+            window.newSessionTimeout = setTimeout(() => {
+                const newId = crypto.randomUUID();
+                const newSession = {
+                    id: newId,
+                    title: "New Chat",
+                    messages: []
+                };
+                
+                allSessions.unshift(newSession);
+                currentSessionId = newId;
+                saveAllSessions();
+                
+                toggleSidebar(false);
+                setScreen(SCREENS.CHAT_MODE);  
+                
+                window.newSessionTimeout = null;
+            }, 100);
+        };
+        
+        /** Switches to a different chat session. */
+        const switchSession = (sessionId) => {
+            if (window.switchSessionTimeout) {
+                clearTimeout(window.switchSessionTimeout);
+            }
+            
+            window.switchSessionTimeout = setTimeout(() => {
+                if (currentSessionId === sessionId) return; 
+                
+                currentSessionId = sessionId;
+                saveAllSessions();
+                toggleSidebar(false);
+                
+                if (currentScreen !== SCREENS.CHAT_MODE) {
+                    setScreen(SCREENS.CHAT_MODE);
+                } else {
+                    updateScreen();
+                }
+                
+                window.switchSessionTimeout = null;
+            }, 100);
+        };
+
+        // --- Utility Functions ---
+
+        const scrollToBottom = (elementId) => {
+            const element = document.getElementById(elementId);
+            if (element) {
+                setTimeout(() => { element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' }); }, 50); 
+            }
+        };
+        
+        const updateHistoryVisibility = () => {
+            const container = document.getElementById('session-history-container');
+            const icon = document.getElementById('history-toggle-icon');
+            if (!container || !icon) return;
+
+            requestAnimationFrame(() => {
+                if (isHistoryOpen) {
+                    container.style.maxHeight = container.scrollHeight + "px"; 
+                    container.classList.remove('opacity-0');
+                    icon.classList.remove('rotate-180');
+                } else {
+                    container.style.maxHeight = '0';
+                    container.classList.add('opacity-0');
+                    icon.classList.add('rotate-180');
+                }
+            });
+        };
+        
+        const toggleHistory = () => {
+            isHistoryOpen = !isHistoryOpen;
+            updateHistoryVisibility(); 
+        };
+
+
+        // --- JARVIS Mode Handlers ---
+        
+        const toggleJarvisListening = (force) => {
+            const hasSpeechAPI = !!recognition;
+            
+            // 1. Update internal state (Only allow toggle if we're not currently speaking)
+            if (isSpeaking) return;
+            isJarvisListening = (typeof force === 'boolean') ? force : !isJarvisListening;
+            
+            // 2. Handle Recognition (STT)
+            if (hasSpeechAPI) {
+                if (isJarvisListening) {
+                    // Start listening
+                    try {
+                        // Ensure it's not already active before starting
+                        if (!recognitionActive) {
+                            recognitionActive = true;
+                            recognition.start();
+                            jarvisSubtitle = 'Listening... Speak clearly now.';
+                            updateScreen();
+                        }
+                    } catch (e) {
+                        console.warn("Recognition start error:", e);
+                        isJarvisListening = false;
+                        recognitionActive = false;
+                        jarvisSubtitle = 'Error: Speech recognition failed to start.';
+                    }
+
+                    recognition.onresult = (event) => {
+                        const transcript = event.results[0][0].transcript;
+                        console.log("Recognized:", transcript);
+                        // Immediately stop listening to process the command
+                        recognition.stop();
+                        recognitionActive = false;
+                        
+                        // Submit the recognized text
+                        handleJarvisSubmit(transcript);
+                    };
+
+                    recognition.onerror = (event) => {
+                        console.error('Speech recognition error:', event.error);
+                        recognitionActive = false;
+                        isJarvisListening = false;
+                        jarvisSubtitle = 'Listening failed. Tap orb to retry.';
+                        updateScreen();
+                    };
+                    
+                    recognition.onend = () => {
+                        recognitionActive = false;
+                        // Only set isJarvisListening to false if we haven't already started a reply/submit
+                        if (jarvisSubtitle.includes('Listening')) {
+                           isJarvisListening = false;
+                           jarvisSubtitle = 'Did not hear anything. Tap orb to retry.';
+                           updateScreen();
+                        }
+                    };
+                    
+                } else {
+                    // Stop listening
+                    if (recognitionActive) {
+                        recognition.stop();
+                        recognitionActive = false;
+                    }
+                    jarvisSubtitle = `Tap the Orb or press [ENTER] to give command, ${userName}.`;
+                }
+            } else {
+                // Fallback if API not supported
+                isJarvisListening = false;
+                jarvisSubtitle = 'Speech APIs not supported in this browser. Use the input field.';
+            }
+
+            // 3. Update the UI
+            updateScreen();
+        };
+
+        /** Handles the Jarvis command submission. */
+        const handleJarvisSubmit = async (text) => {
+            const inputElement = document.getElementById('jarvis-manual-input');
+            const submitText = text || (inputElement ? inputElement.value.trim() : '');
+            
+            if (!submitText) {
+                if (inputElement) inputElement.value = '';
+                toggleJarvisListening(true); // Restart listening if no text
+                return;
+            }
+            
+            if (inputElement) inputElement.value = '';
+
+            // Stop listening UI state
+            isJarvisListening = false;
+            jarvisSubtitle = `Processing: "${submitText}"...`;
+            updateScreen();
+            
+            // Use current session or a temp one
+            const sessionId = currentSessionId || crypto.randomUUID(); 
+            
+            // 1. Add user message to history
+            const currentSession = getCurrentSession();
+            if (currentSession) {
+                currentSession.messages.push({ sender: 'user', text: submitText });
+            }
+
+            // 2. Call AI backend
+            try {
+                // Use the functional /chat endpoint
+                const response = await fetchAIResponse(sessionId, submitText, 'chat'); 
+                
+                const replyText = response.text;
+                const isCommand = response.isCommand;
+                
+                // If the backend returned a structured command, attempt to run it on Android WebView
+                if (isCommand) {
+                    const cmd = response.command;
+                    if (cmd === 'open_app') {
+                        const appToOpen = response.app_name;
+                        if (typeof Android !== 'undefined' && Android.openApplication) {
+                            try {
+                                Android.openApplication(appToOpen);
+                            } catch (e) {
+                                console.error('Android.openApplication call failed:', e);
+                            }
+                        } else {
+                            console.log("Running in a browser environment, cannot open native app:", appToOpen);
+                            // Browser fallback: open as a URL/tab (best-effort)
+                            if (appToOpen) window.open(appToOpen, '_blank');
+                        }
+                    } else {
+                        // Future command hooks can be added here
+                        console.log('Received command:', cmd, response);
+                    }
+                }
+
+                // 3. Update UI and Speak (TTS)
+                jarvisSubtitle = replyText;
+                renderJarvisMessage(replyText, isCommand); // Updates the UI text (animated subtitle)
+                speak(replyText); // Uses the new TTS logic and restarts listening on end
+
+                // 4. Update history
+                if (currentSession) {
+                    currentSession.messages.push({ sender: 'foxy', text: replyText });
+                    saveAllSessions();
+                }
+                
+            } catch (error) {
+                const errorText = `Jarvis Command Error: Failed to communicate with the Python backend API.`;
+                jarvisSubtitle = errorText;
+                renderJarvisMessage(errorText, false);
+                speak(errorText); 
+                console.error("Jarvis API Error:", error);
+            }
+            // Note: toggleJarvisListening(true) will be called on `speak` onend event.
+        };
+
+        const renderJarvisMessage = (text, isCommand = false) => {
+            const orbContainer = document.getElementById('jarvis-text-container');
+            if (!orbContainer) return;
+            
+            // Text coloring: Green for commands (App launch), Cyan for general replies (Q&A)
+            const textClass = isCommand 
+                ? 'text-green-300 font-bold' 
+                : 'text-cyan-300';
+
+            const symbol = isCommand ? '&#9679;' : '&#9658;'; // Circle or Triangle symbol
+
+            // Renders the animated caption/reply (using animate-subtitle for animated effect)
+            orbContainer.innerHTML = `
+                <p id="jarvis-subtitle-display" class="text-xl ${textClass} opacity-0 animate-subtitle font-medium text-center drop-shadow-lg">
+                    <span class="mr-2">${symbol}</span>${text}
+                </p>
+            `;
+        };
+
+        // Global render function to handle screen updates
+        const updateScreen = () => {
+            const root = document.getElementById('app-root');
+            if (!root) return;
+
+            let content = '';
+            const currentUserName = userName || 'Guest';
+
+            switch (currentScreen) {
+                case SCREENS.LOADING:
+                    content = `
+                        <div class="flex flex-col items-center justify-center min-h-screen">
+                            <svg class="w-10 h-10 animate-spin text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 2v4m0 12v4m8.5-6.5l-3.5 3.5m-11-11l-3.5 3.5m15.5 0h-4m-12 0H3m8.5-12V6m0 12v4m8.5-6.5l-3.5 3.5m-11-11l-3.5 3.5"></path></svg>
+                            <p class="mt-4 text-sm text-cyan-300">Loading Foxy...</p>
+                        </div>`;
+                    break;
+                case SCREENS.SIGN_IN:
+                case SCREENS.ONBOARDING_NAME:
+                case SCREENS.WELCOME:
+                case SCREENS.MODE_SELECTION:
+                case SCREENS.CHAT_MODE:
+                    content = renderScreen();
+                    break;
+                case SCREENS.JARVIS_MODE:
+                    content = renderJarvisModeHtml(currentUserName);
+                    break;
+                default:
+                    content = `
+                        <div class="flex items-center justify-center h-full">
+                            <div class="text-2xl text-red-500">Unknown screen state</div>
+                        </div>`;
+            }
+
+            // Update the DOM in a requestAnimationFrame to prevent flicker
+            requestAnimationFrame(() => {
+                root.innerHTML = content;
+                
+                // Post-render setup for specific screens
+                if (currentScreen === SCREENS.CHAT_MODE) {
+                    renderChatMessages();
+                    renderSidebarSessions();
+                } else if (currentScreen === SCREENS.JARVIS_MODE) {
+                    // Ensure the initial state is listening when entering if STT is supported
+                    if (!isSpeaking && !isJarvisListening && !!recognition) {
+                         setTimeout(() => toggleJarvisListening(true), 100);
+                    }
+                }
+            });
+        };
+            
+        // --- Chat Mode Handlers (Unchanged from original logic) ---
+        
+        const renderMessage = (sender, text, isNew = false) => {
+            const isUser = sender === 'user';
+            
+            const baseClasses = isUser
+                ? 'max-w-xs md:max-w-md bg-gradient-to-r from-green-500/80 to-teal-400/80 rounded-t-2xl rounded-bl-2xl p-4 shadow-xl shadow-green-700/40 text-sm text-black'
+                : 'max-w-xs md:max-w-md bg-cyan-900/50 backdrop-blur-sm border border-cyan-700/50 rounded-t-2xl rounded-br-2xl p-4 shadow-xl shadow-cyan-900/40 text-sm';
+            
+            const senderName = isUser ? 'You' : 'Foxy';
+            const textClass = isUser ? 'text-gray-900' : 'text-white';
+            const nameClass = isUser ? 'text-gray-900' : 'text-cyan-300';
+            const justifyClass = isUser ? 'justify-end' : 'justify-start';
+            const animationClass = isNew 
+                ? (isUser ? 'animate-slideInRight' : 'animate-fadeAndScale') 
+                : ''; 
+
+            return `
+                <div class="flex ${justifyClass} ${animationClass}">
+                    <div class="${baseClasses}">
+                        <p class="font-semibold ${nameClass}">${senderName}</p>
+                        <p class="${textClass} mt-1">${text.replace('[userName]', userName || 'Guest')}</p>
+                    </div>
+                </div>
+            `;
+        };
+
+        const renderChatMessages = () => {
+            const messageArea = document.getElementById('chat-messages-area');
+            if (!messageArea) return;
+            
+            const currentMessages = getCurrentMessages();
+            const isThinking = document.getElementById('foxy-thinking')?.style.display !== 'none';
+            
+            let messagesHtml = currentMessages.map((msg, index) => {
+                const isNew = index >= currentMessages.length - 2; 
+                return renderMessage(msg.sender, msg.text, isNew);
+            }).join('');
+            
+            messagesHtml += `
+                <div id="foxy-thinking" class="flex justify-start my-2" style="display: ${isThinking ? 'flex' : 'none'};">
+                    <div class="max-w-xs md:max-w-md bg-gray-700/50 rounded-full p-3 text-sm flex space-x-1 items-center animate-fadeAndScale">
+                        <div class="w-2 h-2 rounded-full bg-cyan-400 animate-typingPulse-1"></div>
+                        <div class="w-2 h-2 rounded-full bg-cyan-400 animate-typingPulse-2"></div>
+                        <div class="w-2 h-2 rounded-full bg-cyan-400 animate-typingPulse-3"></div>
+                    </div>
+                </div>
+            `;
+
+            messageArea.innerHTML = messagesHtml;
+            scrollToBottom('chat-messages-area');
+        };
+        
+        const renderSidebarSessions = () => {
+            const listContainer = document.getElementById('session-history-list');
+            if (!listContainer) return;
+            
+            const sessionsHtml = allSessions.map(session => {
+                const isActive = session.id === currentSessionId;
+                const classes = isActive 
+                    ? 'bg-cyan-700/50 text-white font-semibold' 
+                    : 'text-gray-400 hover:bg-gray-800/50';
+
+                return `
+                    <div onclick="switchSession('${session.id}')" 
+                         class="p-2 truncate-1 rounded-lg transition-colors cursor-pointer text-sm ${classes}">
+                        ${session.title}
+                    </div>
+                `;
+            }).join('');
+
+            listContainer.innerHTML = sessionsHtml;
+            updateHistoryVisibility();
+        };
+
+        const handleLogout = () => {
+             saveAllSessions(); 
+             localStorage.removeItem(STORAGE_KEY_USERNAME); 
+             localStorage.removeItem(STORAGE_KEY_CHATHISTORY); 
+             userName = null;
+             allSessions = loadAllSessions(); 
+             currentSessionId = allSessions[0].id;
+             toggleSidebar(false);
+             setScreen(SCREENS.SIGN_IN);
+        };
+        
+        const toggleSidebar = (force) => {
+            isSidebarOpen = (typeof force === 'boolean') ? force : !isSidebarOpen;
+            const sidebar = document.getElementById('sidebar-drawer');
+            const backdrop = document.getElementById('sidebar-backdrop');
+            
+            if (sidebar && backdrop) {
+                if (isSidebarOpen) {
+                    sidebar.classList.remove('-translate-x-full');
+                    sidebar.classList.add('translate-x-0');
+                    backdrop.classList.remove('opacity-0', 'pointer-events-none');
+                    backdrop.classList.add('opacity-100');
+                    renderSidebarSessions(); 
+                    setTimeout(updateHistoryVisibility, 50); 
+                } else {
+                    sidebar.classList.remove('translate-x-0');
+                    sidebar.classList.add('-translate-x-full');
+                    backdrop.classList.remove('opacity-100');
+                    backdrop.classList.add('opacity-0', 'pointer-events-none');
+                }
+            }
+        };
+
+        /** Handles sending a message and getting a response. */
+        const handleSendMessage = async (e) => {
+            e.preventDefault();
+            const input = document.getElementById('chat-input');
+            const text = input.value.trim();
+            if (!text) return;
+            
+            input.value = ''; 
+            
+            const currentSession = getCurrentSession();
+            const sessionId = currentSessionId; 
+            const isFirstMessage = currentSession.messages.length === 0 || 
+                                   (currentSession.messages.length === 1 && currentSession.messages[0].sender === 'foxy');
+
+            currentSession.messages.push({ sender: 'user', text: text });
+            renderChatMessages();
+            
+            const thinkingIndicator = document.getElementById('foxy-thinking');
+            if (thinkingIndicator) {
+                 thinkingIndicator.style.display = 'flex';
+                 scrollToBottom('chat-messages-area'); 
+            }
+            
+            try {
+                if (isFirstMessage) {
+                    const generatedTitle = await generateSessionTitle(text);
+                    currentSession.title = generatedTitle;
+                    renderSidebarSessions(); 
+                }
+
+                // Get AI Response from backend
+                const response = await fetchAIResponse(sessionId, text, 'chat'); 
+                
+                // If the backend wants to execute a command on Android, handle it
+                if (response.isCommand) {
+                    const cmd = response.command;
+                    if (cmd === 'open_app') {
+                        const appToOpen = response.app_name;
+                        if (typeof Android !== 'undefined' && Android.openApplication) {
+                            try {
+                                Android.openApplication(appToOpen);
+                            } catch (e) {
+                                console.error('Android.openApplication call failed:', e);
+                            }
+                        } else {
+                            console.log("Running in a browser environment, cannot open native app:", appToOpen);
+                            if (appToOpen) window.open(appToOpen, '_blank');
+                        }
+                    } else {
+                        console.log('Received command in chat:', cmd, response);
+                    }
+                }
+                
+                currentSession.messages.push({ sender: 'foxy', text: response.text });
+                saveAllSessions(); 
+
+            } catch (error) {
+                console.error("Chat Error:", error);
+                 currentSession.messages.push({ 
+                    sender: 'foxy', 
+                    text: "Connection error: Failed to communicate with the Python backend API. 💔" 
+                });
+                saveAllSessions(); 
+            } finally {
+                if (thinkingIndicator) thinkingIndicator.style.display = 'none';
+                renderChatMessages();
+            }
+        };
+
+        const WELCOME_SCREEN_DURATION = 5000; // 5 seconds (only for visual, TTS duration is dynamic)
+
+        const handleAuthSelect = async (isReturning = false) => {
+            setScreen(SCREENS.LOADING);
+            
+            if (userName || isReturning) {
+                await fetchMistralGreeting(); 
+                
+                // Set the screen to WELCOME and immediately play TTS
+                setScreen(SCREENS.WELCOME); 
+                speak(currentGreeting); // Use native TTS
+
+                // Set a visual timeout, but the actual transition will be handled by speech.onend
+                setTimeout(() => {
+                    if (currentScreen === SCREENS.WELCOME && !isSpeaking) {
+                        setScreen(SCREENS.MODE_SELECTION);
+                    }
+                }, WELCOME_SCREEN_DURATION);
+                
+            } else {
+                setTimeout(() => setScreen(SCREENS.ONBOARDING_NAME), 500);
+            }
+        };
+
+        const handleOnboard = async (name) => {
+            const trimmedName = name.trim();
+            if (!trimmedName || trimmedName.length > 20) {
+                document.getElementById('name-input').classList.add('border-red-500', 'ring-red-500');
+                return;
+            }
+            userName = trimmedName; 
+            localStorage.setItem(STORAGE_KEY_USERNAME, userName); 
+            setScreen(SCREENS.LOADING); 
+            await fetchMistralGreeting(); 
+            
+            // Set the screen to WELCOME and immediately play TTS
+            setScreen(SCREENS.WELCOME);
+            speak(currentGreeting); // Use native TTS
+            
+            // Set a visual timeout, but the actual transition will be handled by speech.onend
+            setTimeout(() => {
+                if (currentScreen === SCREENS.WELCOME && !isSpeaking) {
+                    setScreen(SCREENS.MODE_SELECTION);
+                }
+            }, WELCOME_SCREEN_DURATION);
+        };
+
+        
+        // --- Screen Rendering Logic ---
+        const renderJarvisModeHtml = (currentUserName) => {
+            const hasSpeechAPI = !!recognition;
+            
+            // Set subtitle dynamically
+            if (isSpeaking) {
+                jarvisSubtitle = "Foxy is speaking...";
+            } else if (isJarvisListening) {
+                jarvisSubtitle = "Listening... Speak now.";
+            } else if (jarvisSubtitle.includes("Processing")) {
+                // Keep processing message
+            } else {
+                // If STT supported, show voice prompt, otherwise show manual prompt
+                jarvisSubtitle = hasSpeechAPI 
+                    ? `Tap the Orb or press [ENTER] to give command, ${currentUserName}.`
+                    : `Speech not supported. Use the input field below.`;
+            }
+
+            return `
+                <div class="flex flex-col items-center justify-center min-h-screen p-6 bg-black/90 animate-fadeIn" 
+                    onkeydown="if(event.key === 'Enter' && !isSpeaking) { handleJarvisSubmit(document.getElementById('jarvis-manual-input').value); event.preventDefault(); }">
+                    <div class="relative flex flex-col items-center">
+                        
+                        <div id="jarvis-orb" 
+                            onclick="toggleJarvisListening(!isJarvisListening)"
+                            class="w-64 h-64 rounded-full bg-red-700/50 backdrop-blur-xl border-4 border-red-500/80 
+                                    flex items-center justify-center cursor-pointer transition-transform duration-200 
+                                    shadow-[0_0_50px_rgba(255,0,0,0.8)] animate-orbPulse 
+                                    ${isSpeaking ? 'bg-red-500/80 shadow-[0_0_40px_rgba(255,165,0,1)]' : ''}
+                                    ${isJarvisListening ? 'animate-listeningPulse !bg-green-700/50 !border-green-500/80 !shadow-[0_0_50px_rgba(74,222,128,1)]' : ''}">
+                            <svg class="w-20 h-20 text-white drop-shadow-lg" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7v0a7 7 0 01-7-7v0"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v12"></path></svg>
+                        </div>
+                        
+                        <div id="jarvis-text-container" class="mt-12 h-16 w-full max-w-lg flex justify-center items-center">
+                            <p id="jarvis-subtitle-display" class="text-xl font-light text-red-300 text-center animate-subtitle">
+                                ${jarvisSubtitle}
+                            </p>
+                        </div>
+                        
+                        <div id="jarvis-input-container" class="mt-4 w-full max-w-md flex justify-center">
+                            ${!hasSpeechAPI || isJarvisListening === false ? `
+                                <form onsubmit="event.preventDefault(); handleJarvisSubmit(document.getElementById('jarvis-manual-input').value);">
+                                    <div class="flex space-x-2">
+                                        <input
+                                            id="jarvis-manual-input"
+                                            type="text"
+                                            placeholder="${hasSpeechAPI ? 'Or type your command here' : 'Type your command here'}"
+                                            class="flex-grow bg-gray-800/50 border border-red-500/50 rounded-xl p-3 text-white placeholder-gray-500 focus:ring-2 focus:ring-red-400 focus:border-red-400 focus:outline-none transition-all duration-300 w-full"
+                                            autocomplete="off"
+                                        />
+                                        <button type="submit" class="p-3 rounded-full transition-all duration-300 bg-red-600 hover:bg-red-500 shadow-lg shadow-red-900/50">
+                                            <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7"></path></svg>
+                                        </button>
+                                    </div>
+                                </form>
+                            ` : ''}
+                        </div>
+
+                        <button onclick="setScreen(SCREENS.MODE_SELECTION)" 
+                                class="mt-8 text-sm text-gray-400 hover:text-gray-200 transition-colors underline">
+                            Exit Jarvis Mode
+                        </button>
+                    </div>
+                </div>
+            `;
+        };
+        
+        const renderScreen = () => {
+            let html = '';
+            
+            const currentUserName = userName || 'Guest';
+
+            switch (currentScreen) {
+                case SCREENS.LOADING:
+                    html = `
+                        <div class="flex flex-col items-center justify-center min-h-screen">
+                            <svg class="w-10 h-10 animate-spin text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 2v4m0 12v4m8.5-6.5l-3.5 3.5m-11-11l-3.5 3.5m15.5 0h-4m-12 0H3m8.5-12V6m0 12v4m8.5-6.5l-3.5 3.5m-11-11l-3.5 3.5"></path></svg>
+                            <p class="mt-4 text-sm text-cyan-300">Initializing Foxy subsystems...</p>
+                        </div>
+                    `;
+                    if (userName) {
+                        handleAuthSelect(true); 
+                    } else {
+                        setTimeout(() => setScreen(SCREENS.SIGN_IN), 500);
+                    }
+                    break;
+
+                case SCREENS.SIGN_IN:
+                    {
+                        const isReturningUser = localStorage.getItem(STORAGE_KEY_USERNAME);
+                        html = `
+                            <div class="flex flex-col items-center justify-center min-h-screen p-6 animate-fadeIn bg-black/50">
+                                <div class="glass-panel p-8 w-full max-w-sm">
+                                    <h2 class="text-4xl font-bold mb-6 text-center text-red-400 border-b border-red-800 pb-3">
+                                        Foxy Assistant
+                                    </h2>
+                                    <p class="text-center text-cyan-300 mb-6">${isReturningUser ? 'Welcome back, ' + isReturningUser + '.' : 'Access your professional AI companion.'}</p>
+                                    
+                                    ${isReturningUser 
+                                        ? `<button onclick="handleAuthSelect(true)" class="w-full py-3 px-6 rounded-xl font-semibold transition-all duration-300 transform bg-white/5 backdrop-blur-md border shadow-lg text-red-300 border-red-700/50 hover:bg-red-900/40 mb-4">
+                                            Continue as ${isReturningUser}
+                                        </button>`
+                                        : `<button onclick="handleAuthSelect()" class="w-full py-3 px-6 rounded-xl font-semibold transition-all duration-300 transform bg-white/5 backdrop-blur-md border shadow-lg text-cyan-300 border-cyan-700/50 hover:bg-cyan-900/40 mb-4">
+                                            Start Session
+                                        </button>`
+                                    }
+                                    <p class="text-xs text-gray-500 text-center">User data is stored locally.</p>
+                                </div>
+                            </div>
+                        `;
+                    }
+                    break;
+
+                case SCREENS.ONBOARDING_NAME:
+                    html = `
+                        <div class="flex flex-col items-center justify-center min-h-screen p-6 animate-fadeIn bg-black/50">
+                            <div class="glass-panel p-8 w-full max-w-sm">
+                                <h2 class="text-3xl font-bold mb-6 text-center text-blue-400 border-b border-blue-800 pb-3">
+                                    User Authentication
+                                </h2>
+                                <form onsubmit="event.preventDefault(); handleOnboard(document.getElementById('name-input').value);">
+                                    <label for="name-input" class="block text-cyan-300 mb-2 font-medium text-xl">
+                                        Please confirm your name.
+                                    </label>
+                                    <input
+                                        id="name-input"
+                                        type="text"
+                                        placeholder="Your Name"
+                                        class="w-full bg-gray-800/50 border border-cyan-500 rounded-xl p-3 text-white placeholder-gray-500 focus:ring-2 focus:ring-cyan-400 focus:border-cyan-400 focus:outline-none transition-all duration-300 mb-4 glass-focus"
+                                        required
+                                    />
+                                    <button type="submit" class="w-full py-3 px-6 rounded-xl font-semibold transition-all duration-300 transform bg-white/5 backdrop-blur-md border shadow-lg text-cyan-300 border-cyan-700/50 hover:bg-cyan-900/40">
+                                        Continue
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+                    `;
+                    break;
+
+                case SCREENS.WELCOME:
+                    html = `
+                        <div class="flex flex-col items-center justify-center min-h-screen p-6 bg-black/90 animate-fadeIn">
+                            <div class="glass-panel text-center w-full max-w-xl p-10">
+                                <svg class="w-12 h-12 mx-auto mb-6 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9.25 10M11 7L13 7M16.25 17L16.75 10M13 14L11 14M12 4c-5.522 0-10 4.478-10 10s4.478 10 10 10 10-4.478 10-10-4.478-10-10-10z"></path></svg>
+                                
+                                <h1 class="text-5xl font-light tracking-wide text-white mb-3">
+                                    System Online
+                                </h1>
+                                <p class="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400 mb-6">
+                                    ${currentGreeting}
+                                </p>
+                                <p class="text-base font-light text-gray-400 mt-6">
+                                    Foxy is initializing core Mistral AI subsystems.
+                                    Please select an operational mode to begin.
+                                </p>
+
+                                <div class="mt-6">
+                                    <button onclick="stopSpeech(); setScreen(SCREENS.MODE_SELECTION);" class="px-6 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition">
+                                        Continue
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                    break;
+
+                case SCREENS.MODE_SELECTION:
+                    html = `
+                        <div class="flex flex-col items-center justify-center min-h-screen p-6 animate-fadeIn bg-black/50">
+                            <h2 class="text-4xl font-bold mb-12 text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.3)]">
+                                SELECT OPERATIONAL MODE
+                            </h2>
+                            <div class="flex flex-col md:flex-row gap-8 w-full max-w-4xl px-4">
+                                
+                                <div onclick="setScreen(SCREENS.JARVIS_MODE)" class="glass-panel flex flex-col items-center justify-center p-10 rounded-2xl cursor-pointer text-center h-64 transition-all duration-500 transform hover:scale-[1.03] md:w-1/2 w-full bg-red-900/20 border-red-500/30">
+                                    <svg class="w-14 h-14 mb-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7v0a7 7 0 01-7-7v0"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v12"></path></svg>
+                                    <h3 class="text-3xl font-extrabold text-white mb-2">
+                                        JARVIS MODE
+                                    </h3>
+                                    <p class="text-sm text-red-200 font-light">
+                                        Instant Voice/Command Interface (Android Focus).
+                                    </p>
+                                </div>
+
+                                <div onclick="setScreen(SCREENS.CHAT_MODE)" class="glass-panel flex flex-col items-center justify-center p-10 rounded-2xl cursor-pointer text-center h-64 transition-all duration-500 transform hover:scale-[1.03] md:w-1/2 w-full bg-green-900/20 border-green-500/30">
+                                    <svg class="w-14 h-14 mb-4 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2v10z"></path></svg>
+                                    <h3 class="text-3xl font-extrabold text-white mb-2">
+                                        CHAT MODE
+                                    </h3>
+                                    <p class="text-sm text-green-200 font-light">
+                                        Real-time Conversational Interface.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                    break;
+                    
+                case SCREENS.CHAT_MODE:
+                    html = `
+                        <div class="flex flex-col h-screen bg-black/80 relative overflow-hidden"> 
+                            <header class="flex justify-between items-center p-4 bg-gray-900/90 backdrop-blur-md border-b border-cyan-800 shadow-xl z-10">
+                                <button onclick="toggleSidebar()" class="text-cyan-400 hover:text-cyan-300 transition-colors">
+                                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
+                                </button>
+                                <h1 class="text-xl font-bold text-cyan-400 truncate-1 max-w-[50vw]">${getCurrentSession().title || 'Chat Mode'}</h1>
+                                <span class="text-sm text-gray-400">User: ${currentUserName}</span>
+                            </header>
+
+                            <main id="chat-messages-area" class="flex-grow p-4 overflow-y-auto space-y-4 min-h-0">
+                            </main>
+
+                            <footer class="p-4 bg-gray-900/90 backdrop-blur-md border-t border-cyan-800">
+                                <form onsubmit="handleSendMessage(event);" class="flex items-center space-x-3">
+                                    <input id="chat-input" type="text" placeholder="Ask Foxy anything..." class="flex-grow bg-gray-700/50 border border-cyan-700/50 rounded-xl p-3 text-white placeholder-gray-500 focus:ring-2 focus:ring-cyan-400 focus:border-cyan-400 focus:outline-none transition-all duration-300" />
+                                    <button id="chat-send-button" type="submit" class="p-3 rounded-full transition-all duration-300 bg-cyan-600 hover:bg-cyan-500 shadow-lg shadow-cyan-900/50">
+                                        <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7"></path></svg>
+                                    </button>
+                                </form>
+                            </footer>
+                            
+                            <div id="sidebar-drawer" class="fixed top-0 left-0 h-full w-64 bg-gray-900/95 backdrop-blur-md border-r border-cyan-800 shadow-2xl z-50 transition-transform duration-300 -translate-x-full">
+                                <div class="p-4 h-full flex flex-col">
+                                    <div class="flex justify-between items-center mb-4 border-b border-cyan-900 pb-3">
+                                        <h3 class="text-xl font-bold text-white">Foxy Nav</h3>
+                                        <button onclick="toggleSidebar()" class="text-gray-400 hover:text-white">
+                                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                        </button>
+                                    </div>
+                                    <nav class="space-y-2 flex-grow overflow-y-auto pr-2">
+                                        <div onclick="setScreen(SCREENS.MODE_SELECTION); toggleSidebar();" class="flex items-center space-x-3 p-3 rounded-xl text-gray-300 hover:bg-cyan-800/50 transition-colors cursor-pointer">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1"></path></svg>
+                                            <span>Mode Selection</span>
+                                        </div>
+                                        
+                                        <div onclick="startNewSession();" class="flex items-center space-x-3 p-3 rounded-xl text-green-300 bg-green-900/40 hover:bg-green-800/60 transition-colors cursor-pointer font-semibold mb-4">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                                            <span>Start New Chat</span>
+                                        </div>
+
+                                        <div class="pt-4 border-t border-cyan-900">
+                                            <button onclick="toggleHistory()" class="flex justify-between items-center w-full p-2 rounded-xl text-gray-300 hover:bg-cyan-800/50 transition-colors cursor-pointer mb-2">
+                                                <h4 class="text-sm font-semibold uppercase">Chat History</h4>
+                                                <svg id="history-toggle-icon" class="w-5 h-5 transition-transform duration-300 ${isHistoryOpen ? '' : 'rotate-180'}" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                                            </button>
+                                        </div>
+                                        
+                                        <div id="session-history-container" class="space-y-1 overflow-hidden transition-all duration-300 max-h-0 opacity-0">
+                                            <div id="session-history-list" class="space-y-1">
+                                            </div>
+                                        </div>
+                                        
+                                    </nav>
+                                    
+                                    <div class="pt-4 mt-auto border-t border-cyan-900">
+                                        <h4 class="text-sm font-semibold text-cyan-500 mb-2">Credits</h4>
+                                        <p class="text-xs text-gray-400">Created by <span class="text-white">Nomix</span></p>
+                                        <div class="flex flex-col space-y-1 mt-1 mb-4">
+                                            <a href="https://www.youtube.com/@Nomixofficial0" target="_blank" class="text-xs text-red-300 hover:text-red-200 transition-colors flex items-center space-x-1">
+                                                <span class="underline">Nomix Official (YouTube)</span>
+                                            </a>
+                                            <a href="https://www.instagram.com/techomancer_/" target="_blank" class="text-xs text-pink-300 hover:text-pink-200 transition-colors flex items-center space-x-1">
+                                                <span class="underline">@techomancer_ (Instagram)</span>
+                                            </a>
+                                        </div>
+
+                                        <div onclick="handleLogout()" class="flex items-center space-x-3 p-3 rounded-xl text-red-400 hover:bg-red-900/30 transition-colors cursor-pointer">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6-4v4m0 0v4m0-4h4m-4 0H7"></path></svg>
+                                            <span>Sign Out & Reset</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div id="sidebar-backdrop" class="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm transition-opacity duration-300 opacity-0 pointer-events-none" onclick="toggleSidebar()"></div>
+                        </div>
+                    `;
+                    // After constructing chat HTML, ensure messages and sidebar render
+                    setTimeout(() => {
+                        renderChatMessages();
+                        renderSidebarSessions();
+                    }, 60);
+                    break;
+
+                default:
+                    html = `
+                        <div class="flex items-center justify-center h-full">
+                            <div class="text-2xl text-red-500">Unknown screen state</div>
+                        </div>`;
+            }
+
+            return html;
+        };
+
+        // --- Initialization ---
+        document.addEventListener('DOMContentLoaded', () => {
+            try {
+                userName = localStorage.getItem('foxy_user_name') || null;
+
+                allSessions = loadAllSessions();
+                currentSessionId = allSessions.length > 0 ? allSessions[0].id : null;
+
+                if (userName) {
+                    handleAuthSelect(true);
+                } else {
+                    setScreen(SCREENS.SIGN_IN);
+                }
+            } catch (e) {
+                console.error('Initialization error:', e);
+                setScreen(SCREENS.SIGN_IN);
+            }
+        });
+
+        if (document.readyState === 'complete') {
+            try {
+                userName = localStorage.getItem('foxy_user_name') || null;
+                allSessions = loadAllSessions();
+                currentSessionId = allSessions.length > 0 ? allSessions[0].id : null;
+                if (userName) {
+                    handleAuthSelect(true);
+                } else {
+                    setScreen(SCREENS.SIGN_IN);
+                }
+            } catch (e) {
+                console.error('Initialization (readyState) error:', e);
+                setScreen(SCREENS.SIGN_IN);
+            }
+        }
+    </script>
+</body>
+</html>
